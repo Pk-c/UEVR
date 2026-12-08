@@ -6,7 +6,7 @@ Your GitHub account must have access to the [EpicGames](https://github.com/EpicG
 
 This is because the [UESDK](https://github.com/praydog/UESDK) submodule is a fork of the [EpicGames/UnrealEngine](https://github.com/EpicGames/UnrealEngine) repository. You must have an SSH key set up with your GitHub account and an SSH agent running in order to clone the UESDK submodule.
 
-A C++23 compatible compiler is required. Visual Studio 2022 is recommended. Compilers other than MSVC have not been tested.
+A C++23 compatible compiler is required. The release workflow uses Visual Studio 2026 and MSVC.
 
 CMake is required.
 
@@ -35,9 +35,19 @@ git submodule update --init --recursive
 #### Command line
 
 ```
-cmake -S . -B build ./build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
-cmake --build ./build --config Release --target uevr
+cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target uevr
 ```
+
+The DLL for an embedded launcher is `build/bin/uevr/UEVRBackend.dll`. The build also copies `openvr_api.dll` to that directory. Use `Visual Studio 17 2022` as the generator if you have Visual Studio 2022 installed.
+
+### Embedded settings menu
+
+This fork builds with `UEVR_CUSTOM_MENU=ON` by default. The in-game overlay starts closed, and L3+R3 toggles a Lua settings panel once per press. The shortcut is available on XInput gamepads and VR controllers mapped through UEVR's XInput path. Set `-DUEVR_CUSTOM_MENU=OFF` at CMake configure time for the upstream menu behavior.
+
+Copy [custom_config_menu.lua](lua-api/examples/custom_config_menu.lua) to `%APPDATA%\UnrealVRMod\<GameExeName>\scripts`, using the executable name without `.exe`. Change the title and controls inside `uevr.lua.set_config_menu(title, draw)`. Register one menu per game and call ImGui widget functions directly inside `draw`. UEVR provides the window and calls `draw` on the game thread while the panel is open. A profile with no registered menu uses normal gameplay input for L3+R3.
+
+The example stores settings under the same profile's `data` directory. Replace the sample checkbox and slider with calls into your mod to apply its settings.
 
 #### VSCode
 

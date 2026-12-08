@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 
 #include "Framework.hpp"
 #include "PluginLoader.hpp"
@@ -267,6 +268,8 @@ void LuaLoader::reset_scripts() {
         m_main_state->on_script_reset();
     }
 
+    m_has_custom_menu = false;
+    m_custom_menu_draw = sol::protected_function{};
     m_main_state.reset();
     m_states.clear();
     m_script_panels.clear();
@@ -340,7 +343,42 @@ void LuaLoader::state_post_init(std::shared_ptr<ScriptState>& state) {
         });
     };
 
+    if constexpr (Framework::uses_custom_menu) {
+        lua_table["set_config_menu"] = [this](std::string title, sol::protected_function draw) {
+            if (title.empty() || !draw.valid()) {
+                throw std::invalid_argument{"set_config_menu requires a title and a draw function"};
+            }
+
+            m_custom_menu_title = std::move(title);
+            m_custom_menu_draw = std::move(draw);
+            m_has_custom_menu = true;
+        };
+    }
+
     lua["uevr"]["lua"] = lua_table;
+}
+
+void LuaLoader::draw_custom_menu(bool& open, ImVec2& position, ImVec2& size) {
+    std::scoped_lock access_lock{m_access_mutex};
+    if (!m_has_custom_menu || m_main_state == nullptr) {
+        open = false;
+        return;
+    }
+
+    auto& context = *m_main_state->context();
+    std::scoped_lock context_lock{context.get_mutex()};
+    if (ImGui::Begin(m_custom_menu_title.c_str(), &open) && open) {
+        const auto draw = m_custom_menu_draw;
+        auto result = draw();
+        if (!result.valid()) {
+            const sol::error error = result;
+            context.log_error(std::format("[LuaLoader] Config menu: {}", error.what()));
+            open = false;
+        }
+    }
+    position = ImGui::GetWindowPos();
+    size = ImGui::GetWindowSize();
+    ImGui::End();
 }
 
 void LuaLoader::add_additional_bindings(sol::state_view& lua) {

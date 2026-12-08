@@ -696,8 +696,10 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
 
     if (*retval == ERROR_SUCCESS) {
         // Once here for normal gamepads, and once for the spoofed gamepad at the end
-        update_imgui_state_from_xinput_state(*state, false);
+        update_imgui_state_from_xinput_state(*state, false, user_index);
         gamepad_snapturn(*state);
+    } else if (Framework::uses_custom_menu && user_index < XUSER_MAX_COUNT) {
+        m_custom_menu_chord_held[user_index] = false;
     }
 
     const auto now = std::chrono::steady_clock::now();
@@ -757,6 +759,9 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     }
 
     if (!is_using_controllers()) {
+        if constexpr (Framework::uses_custom_menu) {
+            m_custom_menu_chord_held[XUSER_MAX_COUNT] = false;
+        }
         return;
     }
 
@@ -1027,7 +1032,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     }
     
     // Do it again after all the VR buttons have been spoofed
-    update_imgui_state_from_xinput_state(*state, true);
+    update_imgui_state_from_xinput_state(*state, true, user_index);
 }
 
 void VR::on_xinput_set_state(uint32_t* retval, uint32_t user_index, XINPUT_VIBRATION* vibration) {
@@ -1054,7 +1059,7 @@ void VR::on_xinput_set_state(uint32_t* retval, uint32_t user_index, XINPUT_VIBRA
 }
 
 // Allows imgui navigation to work with the controllers
-void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_controller) {
+void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_controller, uint32_t user_index) {
     ZoneScopedN(__FUNCTION__);
 
     bool is_using_this_controller = true;
@@ -1068,8 +1073,20 @@ void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_co
         is_using_this_controller = false;
     }
 
-    // L3 + R3 to open the menu
-    if ((state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) != 0 && (state.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0) {
+    constexpr auto menu_buttons = XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB;
+    const auto chord_down = (state.Gamepad.wButtons & menu_buttons) == menu_buttons;
+    if constexpr (Framework::uses_custom_menu) {
+        if (is_vr_controller || user_index < XUSER_MAX_COUNT) {
+            auto& held = m_custom_menu_chord_held[is_vr_controller ? XUSER_MAX_COUNT : user_index];
+            const auto was_held = held.exchange(chord_down, std::memory_order_relaxed);
+            if (chord_down && g_framework->has_custom_menu()) {
+                if (!was_held) {
+                    g_framework->request_custom_menu_toggle();
+                }
+                state.Gamepad.wButtons &= ~menu_buttons;
+            }
+        }
+    } else if (chord_down) {
         if (!FrameworkConfig::get()->is_enable_l3_r3_toggle()) {
             return;
         }
@@ -1093,7 +1110,7 @@ void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_co
             m_last_xinput_l3_r3_menu_open = std::chrono::steady_clock::now();
             g_framework->set_draw_ui(!g_framework->is_drawing_ui());
 
-            state.Gamepad.wButtons &= ~(XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB); // so input doesn't go through to the game
+            state.Gamepad.wButtons &= ~menu_buttons; // so input doesn't go through to the game
         }
     } else if (is_using_this_controller) {
         m_xinput_context.headlocked_begin_held = false;
@@ -1166,7 +1183,7 @@ void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_co
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 
         // Headlocked aim toggle
-        if (!FrameworkConfig::get()->is_l3_r3_long_press()) {
+        if (!Framework::uses_custom_menu && !FrameworkConfig::get()->is_l3_r3_long_press()) {
             if ((state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) != 0 && (state.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0) {
                 if (!m_xinput_context.headlocked_begin_held) {
                     m_xinput_context.headlocked_begin = std::chrono::steady_clock::now();
@@ -1179,7 +1196,7 @@ void VR::update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_co
 
         // Now that we're drawing the UI, check for special button combos the user can use as shortcuts
         // like recenter view, set standing origin, camera offset modification, etc.
-        m_rt_modifier.draw = gamepad.bRightTrigger >= 128;
+        m_rt_modifier.draw = !Framework::uses_custom_menu && gamepad.bRightTrigger >= 128;
 
         if (!m_rt_modifier.draw) {
             m_rt_modifier.page = 0;

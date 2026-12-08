@@ -2,6 +2,8 @@
 
 #define NOMINMAX
 
+#include <array>
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -155,7 +157,7 @@ public:
     bool on_message(HWND wnd, UINT message, WPARAM w_param, LPARAM l_param) override;
     void on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE* state) override;
     void on_xinput_set_state(uint32_t* retval, uint32_t user_index, XINPUT_VIBRATION* vibration) override;
-    void update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_controller);
+    void update_imgui_state_from_xinput_state(XINPUT_STATE& state, bool is_vr_controller, uint32_t user_index);
 
     void on_pre_engine_tick(sdk::UGameEngine* engine, float delta) override;
     void on_pre_calculate_stereo_view_offset(void* stereo_device, const int32_t view_index, Rotator<float>* view_rotation, 
@@ -825,6 +827,7 @@ private:
     std::chrono::steady_clock::time_point m_last_xinput_update{};
     std::chrono::steady_clock::time_point m_last_xinput_spoof_sent{};
     std::chrono::steady_clock::time_point m_last_xinput_l3_r3_menu_open{};
+    std::array<std::atomic_bool, XUSER_MAX_COUNT + 1> m_custom_menu_chord_held{};
     std::chrono::steady_clock::time_point m_last_interaction_display{};
     std::chrono::steady_clock::time_point m_last_engine_tick{};
 

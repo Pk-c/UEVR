@@ -18,10 +18,12 @@
 #include "utility/Thread.hpp"
 #include "utility/String.hpp"
 #include "utility/Input.hpp"
+#include <sdk/threading/GameThreadWorker.hpp>
 
 #include "WindowFilter.hpp"
 
 #include "Mods.hpp"
+#include "mods/LuaLoader.hpp"
 #include "mods/PluginLoader.hpp"
 #include "mods/VR.hpp"
 #include "mods/ImGuiThemeHelpers.hpp"
@@ -449,6 +451,14 @@ void Framework::run_imgui_frame(bool from_present) {
         call_on_frame();
     }
 
+    if constexpr (uses_custom_menu) {
+        if (is_init_ok && !from_present && GameThreadWorker::get().is_same_thread()) {
+            if (m_custom_menu_toggles.exchange(0, std::memory_order_relaxed) % 2 != 0 && has_custom_menu()) {
+                m_draw_ui = !m_draw_ui;
+            }
+        }
+    }
+
     draw_ui();
     m_last_draw_ui = m_draw_ui;
 
@@ -831,8 +841,8 @@ bool Framework::on_message(HWND wnd, UINT message, WPARAM w_param, LPARAM l_para
             m_last_keys[w_param] = true;
         }
 
-        if (w_param == VK_INSERT ||
-            w_param == FrameworkConfig::get()->get_menu_key()->value()) 
+        if (!uses_custom_menu && (w_param == VK_INSERT ||
+            w_param == FrameworkConfig::get()->get_menu_key()->value()))
         {
             set_draw_ui(!m_draw_ui, true);
             return false;
@@ -1040,7 +1050,19 @@ bool Framework::is_drawing_anything() const {
     return m_draw_ui || FrameworkConfig::get()->is_always_show_cursor();
 }
 
+bool Framework::has_custom_menu() const {
+    return LuaLoader::get()->has_custom_menu();
+}
+
+void Framework::request_custom_menu_toggle() {
+    m_custom_menu_toggles.fetch_add(1, std::memory_order_relaxed);
+}
+
 void Framework::set_draw_ui(bool state, bool should_save) {
+    if constexpr (uses_custom_menu) {
+        return;
+    }
+
     std::scoped_lock _{m_config_mtx};
 
     spdlog::info("Setting draw ui to {}", state);
@@ -1153,6 +1175,12 @@ void Framework::draw_ui() {
         return;
     }
     
+    if constexpr (uses_custom_menu) {
+        if (!GameThreadWorker::get().is_same_thread()) {
+            return;
+        }
+    }
+
     // UI Specific code:
     m_is_ui_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow);
 
@@ -1185,8 +1213,8 @@ void Framework::draw_ui() {
 
     // Center the window
     const auto rt_size = get_rt_size();
-    constexpr auto window_w = 700.0f;
-    constexpr auto window_h = 700.0f;
+    constexpr auto window_w = uses_custom_menu ? 500.0f : 700.0f;
+    constexpr auto window_h = uses_custom_menu ? 350.0f : 700.0f;
 
     const auto centered_x = (rt_size.x / 2) - (window_w / 2);
     const auto centered_y = (rt_size.y / 2) - (window_h / 2);
@@ -1201,11 +1229,34 @@ void Framework::draw_ui() {
     if (!m_last_draw_ui || m_cursor_state_changed) {
         m_cursor_state_changed = false;
     }
+
+    if constexpr (uses_custom_menu) {
+        if (!m_last_draw_ui) {
+            ImGui::SetNextWindowFocus();
+            set_mouse_to_center();
+            patch_set_cursor_pos();
+        }
+
+        ImGui::SetNextWindowSize(ImVec2(window_w, window_h), ImGuiCond_FirstUseEver);
+        bool open = m_draw_ui;
+        LuaLoader::get()->draw_custom_menu(open, m_last_window_pos, m_last_window_size);
+        if (!open) {
+            m_draw_ui = false;
+            ImGui::GetIO().MouseDrawCursor = false;
+            remove_set_cursor_pos_patch();
+            m_windows_message_hook->window_toggle_cursor(m_cursor_state);
+        }
+        return;
+    }
     
     static const auto UEVR_NAME = std::format("UEVR [{}+{}-{:.8}]", UEVR_TAG, UEVR_COMMITS_PAST_TAG, UEVR_COMMIT_HASH);
 
     ImGui::SetNextWindowSize(ImVec2(window_w, window_h), ImGuiCond_::ImGuiCond_Once);
-    ImGui::Begin(UEVR_NAME.c_str(), &m_draw_ui);
+    bool open = m_draw_ui;
+    ImGui::Begin(UEVR_NAME.c_str(), &open);
+    if (!open) {
+        m_draw_ui = false;
+    }
 
     ImGui::BeginGroup();
     ImGui::Columns(2);

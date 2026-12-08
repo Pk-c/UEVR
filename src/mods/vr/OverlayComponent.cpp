@@ -81,7 +81,7 @@ void OverlayComponent::update_input_mouse_emulation() {
         m_forced_aim = false;
     }
 
-    if (VR::get()->get_runtime()->is_openvr() && m_framework_wrist_ui->value()) {
+    if (VR::get()->get_runtime()->is_openvr() && is_wrist_ui_enabled()) {
         return;
     }
 
@@ -201,6 +201,73 @@ void OverlayComponent::on_config_load(const utility::Config& cfg, bool set_defau
     }
 }
 
+glm::mat4 OverlayComponent::update_lazy_follow() {
+    auto& vr = VR::get();
+
+    // Where the head looks, as yaw and pitch only: a UI that rolled with the head would
+    // be unreadable, and two angles smooth independently without any quaternion wrap.
+    const auto hmd = vr->get_transform(vr->get_hmd_index());
+    const auto forward = glm::normalize(glm::vec3{glm::quat_cast(hmd) * glm::vec3{0.0f, 0.0f, -1.0f}});
+    const auto target_yaw = glm::atan(-forward.x, -forward.z);
+    const auto target_pitch = m_ui_lazy_follow_pitch->value() ? glm::asin(glm::clamp(forward.y, -1.0f, 1.0f)) : 0.0f;
+    const auto target_position = glm::vec3{hmd[3]};
+
+    const auto now = std::chrono::steady_clock::now();
+    auto& s = m_lazy_follow;
+
+    if (!s.valid) {
+        s.valid = true;
+        s.yaw = target_yaw;
+        s.pitch = target_pitch;
+        s.position = target_position;
+        s.catching_yaw = s.catching_pitch = false;
+        s.last = now;
+    }
+
+    // Clamped so a hitch or a pause does not teleport the UI, it just catches up.
+    const auto dt = glm::clamp(std::chrono::duration<float>(now - s.last).count(), 0.0f, 0.1f);
+    s.last = now;
+
+    // Exponential smoothing, frame rate independent.
+    const auto alpha = 1.0f - glm::exp(-m_ui_lazy_follow_speed->value() * dt);
+    const auto deadzone = glm::radians(m_ui_lazy_follow_deadzone->value());
+    // Once following, keep going until the UI is (almost) centred again, so the
+    // deadzone does not leave it parked at its edge.
+    constexpr auto settled = glm::radians(1.0f);
+
+    const auto wrap = [](float a) {
+        while (a > glm::pi<float>()) a -= glm::two_pi<float>();
+        while (a < -glm::pi<float>()) a += glm::two_pi<float>();
+        return a;
+    };
+
+    const auto yaw_diff = wrap(target_yaw - s.yaw);
+    if (glm::abs(yaw_diff) > deadzone) s.catching_yaw = true;
+    if (s.catching_yaw) {
+        s.yaw = wrap(s.yaw + yaw_diff * alpha);
+        if (glm::abs(wrap(target_yaw - s.yaw)) < settled) s.catching_yaw = false;
+    }
+
+    const auto pitch_diff = target_pitch - s.pitch;
+    if (glm::abs(pitch_diff) > deadzone) s.catching_pitch = true;
+    if (s.catching_pitch) {
+        s.pitch += pitch_diff * alpha;
+        if (glm::abs(target_pitch - s.pitch) < settled) s.catching_pitch = false;
+    }
+
+    s.position += (target_position - s.position) * alpha;
+
+    const auto rotation = glm::angleAxis(s.yaw, glm::vec3{0.0f, 1.0f, 0.0f}) *
+                          glm::angleAxis(s.pitch, glm::vec3{1.0f, 0.0f, 0.0f});
+    auto out = glm::mat4{rotation};
+    out[3] = glm::vec4{s.position, 1.0f};
+    return out;
+}
+
+bool OverlayComponent::is_wrist_ui_enabled() const {
+    return !Framework::uses_custom_menu && m_framework_wrist_ui->value();
+}
+
 void OverlayComponent::on_draw_ui() {
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     if (ImGui::TreeNode("Overlay Options")) {
@@ -226,6 +293,16 @@ void OverlayComponent::on_draw_ui() {
         ImGui::SameLine();
         m_ui_invert_alpha->draw("UI Invert Alpha");
 
+        if (!m_ui_follows_view->value()) {
+            m_ui_lazy_follow->draw("UI Follows View With Delay");
+            if (m_ui_lazy_follow->value()) {
+                ImGui::SameLine();
+                m_ui_lazy_follow_pitch->draw("Follow Pitch");
+                m_ui_lazy_follow_speed->draw("UI Follow Speed");
+                m_ui_lazy_follow_deadzone->draw("UI Follow Deadzone (deg)");
+            }
+        }
+
         m_framework_distance->draw("Framework Distance");
         m_framework_size->draw("Framework Size");
         m_framework_ui_follows_view->draw("Framework Follows View");
@@ -234,6 +311,7 @@ void OverlayComponent::on_draw_ui() {
             m_framework_wrist_ui->draw("Framework Wrist UI");
         }
         m_framework_mouse_emulation->draw("Framework Mouse Emulation");
+
         ImGui::TreePop();
     }
 }
@@ -243,7 +321,7 @@ void OverlayComponent::update_input_openvr() {
         return;
     }
 
-    if (!m_framework_wrist_ui->value()) {
+    if (!is_wrist_ui_enabled()) {
         return;
     }
 
@@ -358,6 +436,8 @@ void OverlayComponent::update_slate_openvr() {
         const auto mat = glm::rowMajor4(Matrix4x4f{*(Matrix3x4f*)&pose.mDeviceToAbsoluteTracking});
         glm_matrix = glm::extractMatrixRotation(mat);
         glm_matrix[3] += mat[3];
+    } else if (is_lazy_follow_active()) {
+        glm_matrix = update_lazy_follow();
     } else {
         glm_matrix[3] += vr->get_standing_origin();
     }
@@ -406,7 +486,7 @@ bool OverlayComponent::update_wrist_overlay_openvr() {
 
     auto& vr = VR::get();
 
-    if (!m_framework_wrist_ui->value()) {
+    if (!is_wrist_ui_enabled()) {
         return true;
     }
 
@@ -626,7 +706,7 @@ void OverlayComponent::update_overlay_openvr() {
 
     bool should_show_overlay = update_wrist_overlay_openvr();
 
-    if (m_framework_wrist_ui->value()) {
+    if (is_wrist_ui_enabled()) {
         vr::VROverlay()->ShowOverlay(m_overlay_handle); // always show overlay idk look at it later
 
         if (should_show_overlay) {
@@ -669,7 +749,7 @@ void OverlayComponent::update_overlay_openvr() {
     }
 
     // Draw the UI as a plane in front of the user instead
-    if (!m_framework_wrist_ui->value() && g_framework->is_drawing_anything()) {
+    if (g_framework->is_drawing_anything()) {
         vr::VROverlay()->ShowOverlay(m_overlay_handle);
 
         // Show the entire texture
@@ -856,6 +936,11 @@ std::optional<std::reference_wrapper<XrCompositionLayerQuad>> OverlayComponent::
         layer.space = vr->m_openxr->stage_space;
     }
 
+    if (m_parent->is_lazy_follow_active()) {
+        glm_matrix = m_parent->update_lazy_follow();
+        layer.space = vr->m_openxr->stage_space;
+    }
+
     const auto size_meters = m_parent->m_slate_size->value();
     const auto meters_w = (float)ui_swapchain.width / (float)ui_swapchain.height * size_meters;
     const auto meters_h = size_meters;
@@ -960,6 +1045,11 @@ std::optional<std::reference_wrapper<XrCompositionLayerCylinderKHR>> OverlayComp
 
         glm_matrix = Matrix4x4f{rotation_offset};   
         glm_matrix[3] += vr->get_standing_origin();
+        layer.space = vr->m_openxr->stage_space;
+    }
+
+    if (m_parent->is_lazy_follow_active()) {
+        glm_matrix = m_parent->update_lazy_follow();
         layer.space = vr->m_openxr->stage_space;
     }
 

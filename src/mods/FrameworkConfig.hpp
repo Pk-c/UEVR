@@ -66,7 +66,7 @@ public:
     }
 
     bool is_always_show_cursor() const {
-        return m_always_show_cursor->value();
+        return !Framework::uses_custom_menu && m_always_show_cursor->value();
     }
 
     bool is_advanced_mode() const {

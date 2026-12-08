@@ -887,6 +887,11 @@ set_target_properties(uevr PROPERTIES
 		"${CMAKE_BINARY_DIR}/lib/${CMKR_TARGET}"
 )
 
+option(UEVR_CUSTOM_MENU "Use the embedded per-game Lua settings menu" ON)
+if (UEVR_CUSTOM_MENU)
+    target_compile_definitions(uevr PRIVATE UEVR_CUSTOM_MENU)
+endif()
+
 add_custom_command(
 TARGET uevr PRE_BUILD
     COMMAND ${CMAKE_COMMAND} -E echo "Compiling shaders for UEVR..."

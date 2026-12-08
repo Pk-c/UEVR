@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <unordered_set>
 #include <memory>
 #include <filesystem>
@@ -82,6 +83,12 @@ public:
     Framework(HMODULE framework_module);
     virtual ~Framework();
 
+#ifdef UEVR_CUSTOM_MENU
+    static constexpr bool uses_custom_menu = true;
+#else
+    static constexpr bool uses_custom_menu = false;
+#endif
+
     auto get_framework_module() const { return m_framework_module; }
     auto& vr() { return m_vr; }
 
@@ -161,6 +168,8 @@ public:
     bool is_drawing_anything() const;
 
     void set_draw_ui(bool state, bool should_save = true);
+    bool has_custom_menu() const;
+    void request_custom_menu_toggle();
 
     auto& get_hook_monitor_mutex() {
         return m_hook_monitor_mutex;
@@ -283,8 +292,9 @@ private:
     // UI
     bool m_has_frame{false};
     bool m_wants_device_object_cleanup{false};
-    bool m_draw_ui{true};
-    bool m_last_draw_ui{m_draw_ui};
+    std::atomic_bool m_draw_ui{!uses_custom_menu};
+    bool m_last_draw_ui{!uses_custom_menu};
+    std::atomic_uint m_custom_menu_toggles{0};
     bool m_is_ui_focused{false};
     bool m_cursor_state{false};
     bool m_cursor_state_changed{true};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <vector>
 #include <unordered_map>
@@ -66,6 +67,8 @@ public:
     void state_post_init(std::shared_ptr<ScriptState>& state);
     void add_additional_bindings(sol::state_view& lua);
     void dispatch_event(std::string_view event_name, std::string_view event_data);
+    bool has_custom_menu() const { return m_has_custom_menu.load(); }
+    void draw_custom_menu(bool& open, ImVec2& position, ImVec2& size);
 
 private:
     ScriptState::GarbageCollectionData make_gc_data() const {
@@ -97,6 +100,10 @@ private:
         sol::protected_function fn;
     };
     std::vector<PanelEntry> m_script_panels{};
+
+    std::atomic_bool m_has_custom_menu{false};
+    std::string m_custom_menu_title{};
+    sol::protected_function m_custom_menu_draw{};
 
     bool m_console_spawned{false};
     bool m_needs_first_reset{true};

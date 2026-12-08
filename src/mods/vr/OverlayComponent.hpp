@@ -3,6 +3,9 @@
 #include <string>
 #include <optional>
 #include <cstdint>
+#include <chrono>
+
+#include <glm/glm.hpp>
 
 #include "Mod.hpp"
 
@@ -47,6 +50,27 @@ public:
     }
 
 private:
+    bool is_wrist_ui_enabled() const;
+
+    // UI_LazyFollow: the game UI trails the headset instead of staying where it was
+    // recentered (UI_FollowView off) or being locked to it (UI_FollowView on).
+    bool is_lazy_follow_active() const {
+        return !m_ui_follows_view->value() && m_ui_lazy_follow->value();
+    }
+    // Advances the trailing pose and returns it, in the same space as the standing
+    // origin. Safe to call several times a frame: the smoothing is time based.
+    glm::mat4 update_lazy_follow();
+
+    struct {
+        bool valid{false};
+        float yaw{0.0f};   // radians, about +Y
+        float pitch{0.0f}; // radians, about +X
+        glm::vec3 position{};
+        bool catching_yaw{false};
+        bool catching_pitch{false};
+        std::chrono::steady_clock::time_point last{};
+    } m_lazy_follow{};
+
     // Cached data for imgui VR overlay so we know when we need to update it
     // instead of doing it constantly every frame
     struct {
@@ -107,6 +131,12 @@ private:
     const ModSlider::Ptr m_slate_cylinder_angle{ ModSlider::create("UI_Cylinder_Angle", 0.0f, 360.0f, 90.0f) };
     const ModToggle::Ptr m_ui_follows_view{ ModToggle::create("UI_FollowView", false) };
     const ModToggle::Ptr m_ui_invert_alpha{ ModToggle::create("UI_InvertAlpha", false) };
+    const ModToggle::Ptr m_ui_lazy_follow{ ModToggle::create("UI_LazyFollow", false) };
+    // How fast the UI catches up, per second: about 1/speed seconds to cover most of the gap.
+    const ModSlider::Ptr m_ui_lazy_follow_speed{ ModSlider::create("UI_LazyFollowSpeed", 0.5f, 20.0f, 3.0f) };
+    // Degrees the head can turn away before the UI starts following. 0 follows at once.
+    const ModSlider::Ptr m_ui_lazy_follow_deadzone{ ModSlider::create("UI_LazyFollowDeadzone", 0.0f, 60.0f, 0.0f) };
+    const ModToggle::Ptr m_ui_lazy_follow_pitch{ ModToggle::create("UI_LazyFollowPitch", true) };
 
     const ModSlider::Ptr m_framework_distance{ ModSlider::create("UI_Framework_Distance", 0.5f, 10.0f, 1.75f) };
     const ModSlider::Ptr m_framework_size{ ModSlider::create("UI_Framework_Size", 0.5f, 10.0f, 2.0f) };
@@ -127,11 +157,15 @@ public:
             *m_slate_cylinder_angle,
             *m_ui_follows_view,
             *m_ui_invert_alpha,
+            *m_ui_lazy_follow,
+            *m_ui_lazy_follow_speed,
+            *m_ui_lazy_follow_deadzone,
+            *m_ui_lazy_follow_pitch,
             *m_framework_distance,
             *m_framework_size,
             *m_framework_ui_follows_view,
             *m_framework_wrist_ui,
-            *m_framework_mouse_emulation
+            *m_framework_mouse_emulation,
         };
     }
 
