@@ -36,7 +36,7 @@ SOFTWARE.
 #define UEVR_OUT
 
 #define UEVR_PLUGIN_VERSION_MAJOR 2
-#define UEVR_PLUGIN_VERSION_MINOR 39
+#define UEVR_PLUGIN_VERSION_MINOR 40
 #define UEVR_PLUGIN_VERSION_PATCH 0
 
 #define UEVR_RENDERER_D3D11 0
@@ -618,6 +618,11 @@ typedef struct {
     void (*get_mod_value)(const char* key, char* value, unsigned int value_size);
     void (*save_config)();
     void (*reload_config)();
+
+    /* 2.40: XR_EXT_hand_tracking joints (OpenXR only). hand: 0 left, 1 right; joint:
+       XrHandJointEXT (0 palm, 1 wrist, 2-5 thumb, 6-10 index, ... 25 little tip).
+       Raw stage space, like get_pose. False when the hand is not tracked. */
+    bool (*get_hand_joint)(int hand, int joint, UEVR_Vector3f* out_position, UEVR_Quaternionf* out_rotation);
 } UEVR_VRData;
 
 struct lua_State;

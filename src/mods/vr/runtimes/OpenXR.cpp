@@ -342,6 +342,8 @@ VRRuntime::Error OpenXR::update_poses(bool from_view_extensions, uint32_t frame_
         this->grip_matrices[i][3] = Vector4f{*(Vector3f*)&hand.grip_location.pose.position, 1.0f};
     }
 
+    this->update_hand_joints(display_time);
+
     if (!this->got_first_valid_poses) {
         constexpr auto wanted_flags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
         this->got_first_valid_poses = (this->view_space_location.locationFlags & wanted_flags) == wanted_flags;
@@ -668,6 +670,8 @@ void OpenXR::destroy() {
     }
 
     std::scoped_lock _{sync_mtx};
+
+    this->destroy_hand_tracking();
 
     if (this->session != nullptr) {
         if (this->session_ready) {
@@ -1174,7 +1178,156 @@ std::optional<std::string> OpenXR::initialize_actions(const std::string& json_st
         return "xrAttachSessionActionSets failed: " + this->get_result_string(result);
     }
 
+    this->initialize_hand_tracking();
+
     return std::nullopt;
+}
+
+// XR_EXT_hand_tracking_data_source is newer than the bundled headers.
+namespace {
+constexpr auto XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT_ = (XrStructureType)1000428000;
+constexpr uint32_t XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT_ = 1;
+constexpr uint32_t XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT_ = 2;
+struct XrHandTrackingDataSourceInfoEXT_ {
+    XrStructureType type;
+    const void* next;
+    uint32_t requestedDataSourceCount;
+    uint32_t* requestedDataSources;
+};
+}
+
+void OpenXR::initialize_hand_tracking() {
+    std::scoped_lock _{this->hand_tracking_mtx};
+
+    if (!this->enabled_extensions.contains(XR_EXT_HAND_TRACKING_EXTENSION_NAME) || this->session == XR_NULL_HANDLE) {
+        return;
+    }
+
+    if (this->hand_tracking_session == this->session) {
+        return; // already made for this session
+    }
+
+    XrSystemHandTrackingPropertiesEXT hand_props{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
+    XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
+    props.next = &hand_props;
+
+    if (xrGetSystemProperties(this->instance, this->system, &props) != XR_SUCCESS || !hand_props.supportsHandTracking) {
+        spdlog::info("[OpenXR] Hand tracking: not supported by the system");
+        return;
+    }
+
+    xrGetInstanceProcAddr(this->instance, "xrCreateHandTrackerEXT", (PFN_xrVoidFunction*)&this->xr_create_hand_tracker);
+    xrGetInstanceProcAddr(this->instance, "xrDestroyHandTrackerEXT", (PFN_xrVoidFunction*)&this->xr_destroy_hand_tracker);
+    xrGetInstanceProcAddr(this->instance, "xrLocateHandJointsEXT", (PFN_xrVoidFunction*)&this->xr_locate_hand_joints);
+
+    if (this->xr_create_hand_tracker == nullptr || this->xr_destroy_hand_tracker == nullptr || this->xr_locate_hand_joints == nullptr) {
+        spdlog::error("[OpenXR] Hand tracking: functions not found");
+        return;
+    }
+
+    uint32_t sources[2]{XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT_, XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT_};
+    XrHandTrackingDataSourceInfoEXT_ source_info{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT_, nullptr, 2, sources};
+    const bool with_sources = this->enabled_extensions.contains("XR_EXT_hand_tracking_data_source");
+
+    for (uint32_t i = 0; i < 2; ++i) {
+        XrHandTrackerCreateInfoEXT create_info{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+        create_info.next = with_sources ? &source_info : nullptr;
+        create_info.hand = i == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+        create_info.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+
+        const auto result = this->xr_create_hand_tracker(this->session, &create_info, &this->hand_tracking[i].tracker);
+
+        if (result != XR_SUCCESS) {
+            spdlog::error("[OpenXR] Hand tracking: xrCreateHandTrackerEXT failed for hand {}: {}", i, this->get_result_string(result));
+            this->hand_tracking[i].tracker = XR_NULL_HANDLE;
+        } else {
+            spdlog::info("[OpenXR] Hand tracking: tracker made for hand {}{}", i, with_sources ? " (controller data asked for)" : "");
+        }
+    }
+
+    this->hand_tracking_session = this->session;
+}
+
+void OpenXR::destroy_hand_tracking() {
+    std::scoped_lock _{this->hand_tracking_mtx};
+
+    for (auto& hand : this->hand_tracking) {
+        if (hand.tracker != XR_NULL_HANDLE && this->xr_destroy_hand_tracker != nullptr) {
+            this->xr_destroy_hand_tracker(hand.tracker);
+        }
+
+        hand.tracker = XR_NULL_HANDLE;
+        hand.active = false;
+    }
+
+    this->hand_tracking_session = XR_NULL_HANDLE;
+}
+
+void OpenXR::update_hand_joints(XrTime display_time) {
+    // Nobody asked lately: no locating at all, the trackers just sit there.
+    if (GetTickCount64() - this->hand_tracking_wanted_at.load() > 2000) {
+        return;
+    }
+
+    std::scoped_lock _{this->hand_tracking_mtx};
+
+    if (this->xr_locate_hand_joints == nullptr) {
+        return;
+    }
+
+    const bool ranged = this->enabled_extensions.contains(XR_EXT_HAND_JOINTS_MOTION_RANGE_EXTENSION_NAME);
+
+    for (auto& hand : this->hand_tracking) {
+        if (hand.tracker == XR_NULL_HANDLE) {
+            hand.active = false;
+            continue;
+        }
+
+        // The natural range: an open hand opens, a pointing finger points - not the
+        // fingers wrapped round the controller.
+        XrHandJointsMotionRangeInfoEXT range{XR_TYPE_HAND_JOINTS_MOTION_RANGE_INFO_EXT};
+        range.handJointsMotionRange = XR_HAND_JOINTS_MOTION_RANGE_UNOBSTRUCTED_EXT;
+
+        XrHandJointsLocateInfoEXT locate_info{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+        locate_info.next = ranged ? &range : nullptr;
+        locate_info.baseSpace = this->stage_space;
+        locate_info.time = display_time;
+
+        XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+        locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
+        locations.jointLocations = hand.joints.data();
+
+        if (this->xr_locate_hand_joints(hand.tracker, &locate_info, &locations) != XR_SUCCESS) {
+            hand.active = false;
+            continue;
+        }
+
+        hand.active = locations.isActive == XR_TRUE;
+    }
+}
+
+bool OpenXR::get_hand_joint(uint32_t hand, uint32_t joint, XrPosef& out) const {
+    this->hand_tracking_wanted_at.store(GetTickCount64());
+    std::scoped_lock _{this->hand_tracking_mtx};
+
+    if (hand > 1 || joint >= XR_HAND_JOINT_COUNT_EXT || !this->hand_tracking[hand].active) {
+        return false;
+    }
+
+    const auto& location = this->hand_tracking[hand].joints[joint];
+    constexpr auto wanted = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+
+    if ((location.locationFlags & wanted) != wanted) {
+        return false;
+    }
+
+    out = location.pose;
+    return true;
+}
+
+bool OpenXR::is_hand_tracking_active(uint32_t hand) const {
+    std::scoped_lock _{this->hand_tracking_mtx};
+    return hand <= 1 && this->hand_tracking[hand].active;
 }
 
 bool OpenXR::is_action_active(XrAction action, VRRuntime::Hand hand) const {

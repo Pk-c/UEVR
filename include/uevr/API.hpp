@@ -1537,6 +1537,12 @@ public:
             fn();
         }
 
+        // 2.40+: false when the hand is not tracked or the runtime has no hand tracking.
+        static bool get_hand_joint(int hand, int joint, UEVR_Vector3f& position, UEVR_Quaternionf& rotation) {
+            static const auto fn = initialize()->get_hand_joint;
+            return fn != nullptr && fn(hand, joint, &position, &rotation);
+        }
+
     private:
         static inline const UEVR_VRData* s_functions{nullptr};
         static inline const UEVR_VRData* initialize() {

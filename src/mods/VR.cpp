@@ -299,7 +299,11 @@ std::optional<std::string> VR::initialize_openxr() {
 
                 const std::unordered_set<std::string> wanted_extensions {
                     XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME,
-                    XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME
+                    XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME,
+                    // The fingers, for plugins (get_hand_joint).
+                    XR_EXT_HAND_TRACKING_EXTENSION_NAME,
+                    XR_EXT_HAND_JOINTS_MOTION_RANGE_EXTENSION_NAME,
+                    "XR_EXT_hand_tracking_data_source"
                     // To be seen if we need more!
                 };
 

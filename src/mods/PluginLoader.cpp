@@ -1434,6 +1434,36 @@ void save_config() {
 void reload_config() {
     g_framework->deferred_reload_config();
 }
+
+bool get_hand_joint(int hand, int joint, UEVR_Vector3f* out_position, UEVR_Quaternionf* out_rotation) {
+    const auto& vr = ::VR::get();
+
+    if (!vr->get_runtime()->is_openxr() || hand < 0 || hand > 1 || joint < 0) {
+        return false;
+    }
+
+    auto* openxr = vr->get_openxr_runtime();
+    XrPosef pose{};
+
+    if (openxr == nullptr || !openxr->get_hand_joint((uint32_t)hand, (uint32_t)joint, pose)) {
+        return false;
+    }
+
+    if (out_position != nullptr) {
+        out_position->x = pose.position.x;
+        out_position->y = pose.position.y;
+        out_position->z = pose.position.z;
+    }
+
+    if (out_rotation != nullptr) {
+        out_rotation->x = pose.orientation.x;
+        out_rotation->y = pose.orientation.y;
+        out_rotation->z = pose.orientation.z;
+        out_rotation->w = pose.orientation.w;
+    }
+
+    return true;
+}
 }
 
 } // namespace uevr::vr
@@ -1488,6 +1518,7 @@ UEVR_VRData g_vr_data {
     .get_mod_value = uevr::vr::get_mod_value,
     .save_config = uevr::vr::save_config,
     .reload_config = uevr::vr::reload_config,
+    .get_hand_joint = uevr::vr::get_hand_joint,
 };
 
 

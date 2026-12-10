@@ -2,6 +2,8 @@
 
 #include <unordered_set>
 #include <deque>
+#include <mutex>
+#include <atomic>
 
 #include <d3d11.h>
 #include <d3d12.h>
@@ -131,6 +133,15 @@ public:
     XrPath get_current_interaction_profile_path() const;
 
     std::optional<std::string> initialize_actions(const std::string& json_string);
+
+    // XR_EXT_hand_tracking: the fingers, from the controllers' sensors where the runtime
+    // has them (SteamVR with Index or Frame controllers). Joints are in stage space,
+    // like the grip and aim poses.
+    void initialize_hand_tracking();
+    void destroy_hand_tracking();
+    void update_hand_joints(XrTime display_time);
+    bool get_hand_joint(uint32_t hand, uint32_t joint, XrPosef& out) const;
+    bool is_hand_tracking_active(uint32_t hand) const;
 
     XrResult begin_frame();
     XrResult end_frame(const std::vector<XrCompositionLayerBaseHeader*>& quad_layers, bool has_depth = false);
@@ -417,6 +428,20 @@ public:
     };
 
     std::array<HandData, 2> hands{};
+
+    struct HandTracking {
+        XrHandTrackerEXT tracker{XR_NULL_HANDLE};
+        std::array<XrHandJointLocationEXT, XR_HAND_JOINT_COUNT_EXT> joints{};
+        bool active{false};
+    };
+    std::array<HandTracking, 2> hand_tracking{};
+    XrSession hand_tracking_session{XR_NULL_HANDLE};
+    mutable std::mutex hand_tracking_mtx{};
+    // Joints are only located while someone asks for them (get_hand_joint, ms tick).
+    mutable std::atomic<uint64_t> hand_tracking_wanted_at{0};
+    PFN_xrCreateHandTrackerEXT xr_create_hand_tracker{nullptr};
+    PFN_xrDestroyHandTrackerEXT xr_destroy_hand_tracker{nullptr};
+    PFN_xrLocateHandJointsEXT xr_locate_hand_joints{nullptr};
 
 public:
     struct InteractionBinding {
